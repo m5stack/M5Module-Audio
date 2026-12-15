@@ -39,12 +39,16 @@
 #define I2C_ADDR_MAX            (0x77)
 #define MICROPHONE_STATUS       (0x00)
 #define HEADPHONE_MODE          (0x10)
+#define HEADPHONE_MIC_STATUS    (0x11)
 #define HEADPHONE_INSERT_STATUS (0x20)
 #define RGB_LED_BRIGHTNESS      (0x30)
 #define RGB_LED                 (0x40)
 #define FLASH_WRITE             (0xF0)
 #define FIRMWARE_VERSION        (0xFE)
 #define I2C_ADDRESS             (0xFF)
+
+#define FIRMWARE_VERSION_V10 (0x01)  // Module-Audio v1.0 internal firmware
+#define FIRMWARE_VERSION_V11 (0x02)  // Module-Audio v1.1 internal firmware
 
 /**
  * @enum audio_mic_t
@@ -63,12 +67,42 @@ typedef enum { AUDIO_MIC_CLOSE = 0, AUDIO_MIC_OPEN } audio_mic_t;
  * @brief Headphone output mode configuration options
  * @details Corresponds to register 0x10 (R/W)
  *
+ * Value 0 is called National/OMTP in the v1.0 protocol and American/CTIA in
+ * the v1.1 protocol. The PA2 level and the U6 routing are identical, so the
+ * physical connection does not change with the firmware version.
+ *
  * @var AUDIO_HPMODE_NATIONAL
- * National Standard audio mode (value: 0, default)
+ * Value 0 (v1.0 National/OMTP, v1.1 American/CTIA, default)
  * @var AUDIO_HPMODE_AMERICAN
- * American Standard audio mode (value: 1)
+ * Value 1 (v1.0 American/CTIA, v1.1 National/OMTP)
  */
 typedef enum { AUDIO_HPMODE_NATIONAL = 0, AUDIO_HPMODE_AMERICAN } audio_hpmode_t;
+
+/**
+ * @enum audio_hp_mic_t
+ * @brief Headset microphone path configuration options
+ * @details Corresponds to register 0x11 (R/W), firmware 0x02 and later
+ *
+ * @var AUDIO_HP_MIC_OFF
+ * Disable the headset microphone path (value: 0, power-on default)
+ * @var AUDIO_HP_MIC_ON
+ * Enable the headset microphone path (value: 1)
+ */
+typedef enum { AUDIO_HP_MIC_OFF = 0, AUDIO_HP_MIC_ON } audio_hp_mic_t;
+
+/**
+ * @enum audio_s1_position_t
+ * @brief M5Module-Audio S1 clock-select switch position
+ * @details S1 swaps the M-BUS MCLK and BCLK/SCLK lines. It is a mechanical
+ *          switch with no readback, so the selected value must match the
+ *          physical switch position.
+ *
+ * @var AUDIO_S1_A
+ * Position A: MCLK = M-BUS pin 24, BCLK/SCLK = M-BUS pin 22 (value: 0)
+ * @var AUDIO_S1_B
+ * Position B: MCLK = M-BUS pin 22, BCLK/SCLK = M-BUS pin 24 (value: 1)
+ */
+typedef enum { AUDIO_S1_A = 0, AUDIO_S1_B } audio_s1_position_t;
 
 /**
  * @brief Class to manage M5ModuleAudio operations including audio input/output and codec control.
@@ -100,6 +134,21 @@ public:
 
     bool begin(TwoWire& wire, uint8_t sda, uint8_t scl, uint8_t addr = I2C_ADDR, uint32_t speed = 400000);
 
+    /**
+     * @brief Initializes with the M-BUS pins for a given S1 switch position.
+     *
+     * Uses the board's M-BUS pin mapping and swaps MCLK/BCLK according to the
+     * physical S1 position. begin(wire, addr) defaults to position A; call
+     * this overload with AUDIO_S1_B when S1 is in position B.
+     *
+     * @param wire Reference to a TwoWire object.
+     * @param s1_position Physical S1 switch position (AUDIO_S1_A/AUDIO_S1_B).
+     * @param addr I2C address of the module (defaults to I2C_ADDR).
+     * @param speed I2C clock speed in Hz (defaults to 400000).
+     * @return bool True if initialization was successful, false otherwise.
+     */
+    bool begin(TwoWire& wire, audio_s1_position_t s1_position, uint8_t addr = I2C_ADDR, uint32_t speed = 400000);
+
     bool begin(TwoWire& wire, uint8_t addr = I2C_ADDR);
 
     /**
@@ -117,6 +166,29 @@ public:
      * @see audio_hpmode_t
      */
     void setHPMode(audio_hpmode_t mode);
+
+    /**
+     * @brief Set the headset microphone relay state directly
+     * @param status Relay state (AUDIO_HP_MIC_OFF/AUDIO_HP_MIC_ON)
+     * @note Controls register 0x11 (R/W), firmware 0x02 and later.
+     *       This does not modify the LINE/MIC switch (register 0x00).
+     * @see audio_hp_mic_t
+     */
+    void setHPMICStatus(audio_hp_mic_t status);
+
+    /**
+     * @brief Enable or disable the headset microphone path
+     *
+     * On firmware 0x02 and later this closes the LINE/MIC switch (register
+     * 0x00) before enabling the relay (register 0x11), and restores the
+     * previous LINE/MIC state when disabled, so both inputs are never
+     * selected at the same time. On firmware 0x01 only the shared MIC/LINE
+     * switch is available.
+     *
+     * @param enable True to route the headset microphone, false to restore LINE/MIC.
+     * @note Confirm headphone insertion with getHPInsertStatus() first.
+     */
+    void setHPMic(bool enable);
 
     /**
      * @brief Set global brightness for all RGB LEDs
@@ -143,8 +215,8 @@ public:
 
     /**
      * @brief Set device I2C address
-     * @param newAddr New I2C address (0x08-0x77)
-     * @return Actual set address (may differ if invalid input)
+     * @param newAddr New I2C address (0x08-0x77, excluding 0x10 that is reserved by ES8388)
+     * @return The current address; out-of-range or reserved values are ignored
      * @note Writes to register 0xFF (R/W). Requires reboot to take effect.
      */
     uint8_t setI2CAddress(uint8_t newAddr);
@@ -171,6 +243,20 @@ public:
     uint8_t getHPInsertStatus();
 
     /**
+     * @brief Get the headset microphone relay state
+     * @return AUDIO_HP_MIC_OFF/AUDIO_HP_MIC_ON
+     * @note Reads from register 0x11 (R/W), firmware 0x02 and later.
+     */
+    audio_hp_mic_t getHPMICStatus();
+
+    /**
+     * @brief Get the headset microphone path state
+     * @return True when the headset microphone path is enabled
+     * @note On firmware 0x01 this reports the shared MIC/LINE state.
+     */
+    bool getHPMic();
+
+    /**
      * @brief Get current RGB brightness value
      * @return Brightness level (0-100)
      * @note Reads from register 0x30 (R/W)
@@ -186,9 +272,10 @@ public:
     uint32_t getRGBLED(uint8_t num);
 
     /**
-     * @brief Get firmware version
-     * @return 4-byte version code (e.g., 0x01020304 = v1.2.3.4)
-     * @note Reads from register 0xFE (Read-Only)
+     * @brief Get the internal expander firmware version
+     * @return Version code: 0x01 = v1.0 firmware, 0x02 = v1.1 firmware
+     * @note Reads from register 0xFE (Read-Only). Firmware 0x02 and later
+     *       adds the headset microphone relay on register 0x11.
      */
     uint8_t getFirmwareVersion();
 
@@ -357,6 +444,9 @@ private:
 
     ES8388* es8388;
 
+    uint8_t _fw_version          = 0;
+    audio_mic_t _line_mic_status = AUDIO_MIC_OPEN;
+
     // I2S configuration
 #if USE_NEW_I2S_API
     I2SClass I2S;
@@ -399,6 +489,9 @@ private:
      * @param length The number of bytes to read into the buffer.
      */
     void readBytes(uint8_t addr, uint8_t reg, uint8_t* buffer, uint8_t length);
+
+    // Reads the expander firmware version and applies v1.1 defaults
+    void expander_init();
 
     // Initializes the ES8388 codec
     bool es8388_codec_init();

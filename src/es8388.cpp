@@ -90,7 +90,7 @@ bool ES8388::init()
     // PGA gain (0x88 - 24db) (0x77 - 21db)
     res &= writeBytes(ES8388_ADCCONTROL1, 0x88);
     // SFI setting (i2s mode/16 bit)
-    res &= writeBytes(ES8388_ADCCONTROL4, 0x2C);
+    res &= writeBytes(ES8388_ADCCONTROL4, 0x0C);
     // ADC MCLK/LCRK ratio (256)
     res &= writeBytes(ES8388_ADCCONTROL5, 0x02);
     // set ADC digital volume
@@ -269,47 +269,25 @@ bool ES8388::setBitsSample(es_module_t mode, es_bits_length_t bits_len)
 
 bool ES8388::setSampleRate(es_sample_rate_t rate)
 {
-    bool res           = true;
-    uint8_t masterMode = 0x00;
-    uint8_t adcFsRatio = 0x02;
-    uint8_t dacFsRatio = 0x02;
-    uint8_t mclkDiv    = 0x00;
-
+    // The I2S driver clocks the codec as a slave and always generates
+    // MCLK = 256 * Fs (I2S_MCLK_MULTIPLE_256), so the codec's
+    // MCLK/LRCK ratio is 256 for every supported sample rate.
     switch (rate) {
-        case SAMPLE_RATE_8K:    // MCLK=12.288MHz
-            adcFsRatio = 0x0A;  // 01010 (MCLK/1536)
-            dacFsRatio = 0x0A;
-            break;
-        case SAMPLE_RATE_11K:   // MCLK=11.2896MHz
-            adcFsRatio = 0x07;  // 00111 (MCLK/1024)
-            dacFsRatio = 0x07;
-            break;
-        case SAMPLE_RATE_16K:   // MCLK=12.288MHz
-            adcFsRatio = 0x06;  // 00110 (MCLK/768)
-            dacFsRatio = 0x06;
-            break;
-        case SAMPLE_RATE_24K:   // MCLK=12.288MHz
-            adcFsRatio = 0x04;  // 00100 (MCLK/512)
-            dacFsRatio = 0x04;
-            break;
-        case SAMPLE_RATE_32K:   // MCLK=12.288MHz
-            adcFsRatio = 0x03;  // 00011 (MCLK/384)
-            dacFsRatio = 0x03;
-            break;
-        case SAMPLE_RATE_44K:   // MCLK=11.2896MHz
-            adcFsRatio = 0x02;  // 00010 (MCLK/256)
-            dacFsRatio = 0x02;
-            mclkDiv    = 0x40;
-            break;
+        case SAMPLE_RATE_8K:
+        case SAMPLE_RATE_11K:
+        case SAMPLE_RATE_16K:
+        case SAMPLE_RATE_24K:
+        case SAMPLE_RATE_32K:
+        case SAMPLE_RATE_44K:
         case SAMPLE_RATE_48K:
-            adcFsRatio = 0x02;  // 00010 (MCLK/256)
-            dacFsRatio = 0x02;
             break;
         default:
             return false;
     }
-    res &= writeBytes(ES8388_MASTERMODE, masterMode | mclkDiv);
-    res &= writeBytes(ES8388_ADCCONTROL5, adcFsRatio & 0x1F);
-    res &= writeBytes(ES8388_DACCONTROL2, dacFsRatio & 0x1F);
+
+    bool res = true;
+    res &= writeBytes(ES8388_MASTERMODE, 0x00);  // slave mode
+    res &= writeBytes(ES8388_ADCCONTROL5, 0x02); // MCLK/LRCK = 256
+    res &= writeBytes(ES8388_DACCONTROL2, 0x02); // MCLK/LRCK = 256
     return res;
 }

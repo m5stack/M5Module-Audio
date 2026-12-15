@@ -6,12 +6,28 @@
  * @Hardwares: M5Core/M5Core2/M5CoreS3 + Module Audio
  * @Dependent Library:
  * M5Unified: https://github.com/m5stack/M5Unified
- * Module Audio: https://github.com/m5stack/M5Module-Aud@Note: If use CoreS3, please switch to the B Pins.
+ * Module Audio: https://github.com/m5stack/M5Module-Audio
+ *
+ * @Note: On CoreS3, set MODULE_AUDIO_S1_POSITION to match the physical S1
+ *        switch (AUDIO_S1_A or AUDIO_S1_B).
  */
 
 #include "M5Unified.h"
 #include "M5Module_Audio.h"
 #include <SPIFFS.h>
+
+// S1 defaults to position A on every host. Build with -DMODULE_AUDIO_S1_B to
+// select position B without editing this file.
+
+// #define MODULE_AUDIO_S1_B
+#ifndef MODULE_AUDIO_S1_POSITION
+#ifdef MODULE_AUDIO_S1_B
+#define MODULE_AUDIO_S1_POSITION AUDIO_S1_B
+#else
+#define MODULE_AUDIO_S1_POSITION AUDIO_S1_A
+#endif
+#endif
+
 M5ModuleAudio device;
 
 void setup()
@@ -21,7 +37,7 @@ void setup()
     cfg.serial_baudrate = 115200;
     M5.begin(cfg);
 
-    if (!device.begin(Wire)) {
+    if (!device.begin(Wire, MODULE_AUDIO_S1_POSITION)) {
         while (1) {
             Serial.println("Module Audio not found");
             delay(1000);
@@ -49,10 +65,6 @@ void setup()
     }
     if (!SPIFFS.begin(true)) {
         Serial.println("Failed to mount SPIFFS");
-        return;
-        oc hbnmhgfghjkl;
-        ;
-        l
     }
 }
 
