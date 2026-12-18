@@ -35,19 +35,11 @@ uint32_t sample_rate_to_hz(es_sample_rate_t rate)
 }  // namespace
 
 #if USE_NEW_I2S_API
-M5ModuleAudio::M5ModuleAudio()
-    : _wire(nullptr), _sda(0), _scl(0), _addr(I2C_ADDR), es8388(nullptr), _line_mic_status(AUDIO_MIC_OPEN)
+M5ModuleAudio::M5ModuleAudio() : es8388(nullptr)
 {
 }
 #else
-M5ModuleAudio::M5ModuleAudio(i2s_port_t i2s_num)
-    : _wire(nullptr),
-      _sda(0),
-      _scl(0),
-      _addr(I2C_ADDR),
-      es8388(nullptr),
-      _line_mic_status(AUDIO_MIC_OPEN),
-      i2s_num(i2s_num)
+M5ModuleAudio::M5ModuleAudio(i2s_port_t i2s_num) : es8388(nullptr), i2s_num(i2s_num)
 {
 }
 #endif
@@ -60,271 +52,43 @@ M5ModuleAudio::~M5ModuleAudio()
     }
 }
 
-bool M5ModuleAudio::begin(TwoWire &wire, uint8_t addr)
+bool M5ModuleAudio::begin(m5::I2C_Class &i2c, audio_s1_position_t s1_position, uint8_t addr, uint32_t speed)
 {
-    // Position A is the default on every host, including ESP32-S3. Call the
-    // overload with AUDIO_S1_B when the physical S1 switch is in position B.
-    return begin(wire, AUDIO_S1_A, addr);
-}
+    uint8_t mbus22 = M5.getPin(m5::pin_name_t::mbus_pin22);
+    uint8_t mbus24 = M5.getPin(m5::pin_name_t::mbus_pin24);
+    uint8_t bck    = (s1_position == AUDIO_S1_A) ? mbus22 : mbus24;  // SCLK
+    uint8_t mck    = (s1_position == AUDIO_S1_A) ? mbus24 : mbus22;  // MCLK
+    uint8_t di     = M5.getPin(m5::pin_name_t::mbus_pin26);
+    uint8_t ws     = M5.getPin(m5::pin_name_t::mbus_pin21);  // LRCK
+    uint8_t do_    = M5.getPin(m5::pin_name_t::mbus_pin23);
 
-bool M5ModuleAudio::begin(TwoWire &wire, audio_s1_position_t s1_position, uint8_t addr, uint32_t speed)
-{
-    uint8_t sda      = M5.getPin(m5::pin_name_t::in_i2c_sda);
-    uint8_t scl      = M5.getPin(m5::pin_name_t::in_i2c_scl);
-    uint8_t mbus22   = M5.getPin(m5::pin_name_t::mbus_pin22);
-    uint8_t mbus24   = M5.getPin(m5::pin_name_t::mbus_pin24);
-    uint8_t bck      = (s1_position == AUDIO_S1_A) ? mbus22 : mbus24;  // SCLK
-    uint8_t mck      = (s1_position == AUDIO_S1_A) ? mbus24 : mbus22;  // MCLK
-    uint8_t di       = M5.getPin(m5::pin_name_t::mbus_pin26);
-    uint8_t ws       = M5.getPin(m5::pin_name_t::mbus_pin21);  // LRCK
-    uint8_t do_      = M5.getPin(m5::pin_name_t::mbus_pin23);
-    printf("I2C SDA: %d, SCL: %d\n", sda, scl);
-    printf("I2S S1: %s, MCK: %d, DI: %d, WS: %d, DO: %d, BCK: %d\n",
-           (s1_position == AUDIO_S1_A) ? "A" : "B", mck, di, ws, do_, bck);
-    return begin(wire, sda, scl, addr, speed, 44100, mck, di, ws, do_, bck);
-}
+    printf("I2C SDA: %d, SCL: %d\n", i2c.getSDA(), i2c.getSCL());
+    printf("I2S S1: %s, MCK: %d, DI: %d, WS: %d, DO: %d, BCK: %d\n", (s1_position == AUDIO_S1_A) ? "A" : "B", mck, di,
+           ws, do_, bck);
 
-bool M5ModuleAudio::begin(TwoWire &wire, uint8_t sda, uint8_t scl, uint8_t addr, uint32_t speed)
-{
-    _i2s_initialized = false;
-    _wire            = &wire;
-    _sda             = sda;
-    _scl             = scl;
-    _addr            = addr;
+    _i2s_mck = mck;
+    _i2s_bck = bck;
+    _i2s_ws  = ws;
+    _i2s_do  = do_;
+    _i2s_di  = di;
 
-    ESP_LOGI(TAG, "I2C initialized");
-
-    _wire->begin(_sda, _scl, speed);
-    delay(10);
-    _wire->beginTransmission(addr);
-    uint8_t error = _wire->endTransmission();
-    if (error != 0) {
+    if (!beginExpander(i2c, addr, speed)) {
         return false;
     }
-
-    expander_init();
-
-    if (!es8388_codec_init()) {
-        ESP_LOGI(TAG, "ES8388 codec initialization failed");
-        return false;
-    }
-
-    return setMicGain(MIC_GAIN_0DB);
-}
-
-bool M5ModuleAudio::begin(TwoWire &wire, uint8_t sda, uint8_t scl, uint8_t addr, uint32_t speed, int sample_rate,
-                          int i2s_mck, int i2s_di, int i2s_ws, int i2s_do, int i2s_bck)
-{
-    _wire = &wire;
-    _sda  = sda;
-    _scl  = scl;
-    _addr = addr;
-
-    // Store IO pins
-    _i2s_mck = i2s_mck;
-    _i2s_bck = i2s_bck;
-    _i2s_ws  = i2s_ws;
-    _i2s_do  = i2s_do;
-    _i2s_di  = i2s_di;
-
-    // Initialize I2C
-    ESP_LOGI(TAG, "I2C initialized");
-
-    _wire->begin(_sda, _scl, speed);
-    delay(10);
-    _wire->beginTransmission(addr);
-    uint8_t error = _wire->endTransmission();
-    if (error != 0) {
-        return false;
-    }
-
-    expander_init();
-
-    // Initialize I2S driver
-    if (!i2s_driver_init(sample_rate)) {
+    if (!i2s_driver_init(44100)) {
         ESP_LOGI(TAG, "I2S driver initialization failed");
         return false;
     }
-
-    // Initialize ES8388 codec
     if (!es8388_codec_init()) {
         ESP_LOGI(TAG, "ES8388 codec initialization failed");
         return false;
     }
-
-    setMicGain(MIC_GAIN_0DB);
-
-    return true;
+    return setMicGain(MIC_GAIN_0DB);
 }
 
-void M5ModuleAudio::setMICStatus(audio_mic_t status)
+bool M5ModuleAudio::isReservedI2CAddress(uint8_t addr) const
 {
-    uint8_t reg = MICROPHONE_STATUS;
-    writeBytes(_addr, reg, (uint8_t *)&status, 1);
-}
-
-void M5ModuleAudio::setHPMode(audio_hpmode_t mode)
-{
-    uint8_t reg = HEADPHONE_MODE;
-    writeBytes(_addr, reg, (uint8_t *)&mode, 1);
-}
-
-void M5ModuleAudio::setHPMICStatus(audio_hp_mic_t status)
-{
-    uint8_t reg = HEADPHONE_MIC_STATUS;
-    writeBytes(_addr, reg, (uint8_t *)&status, 1);
-}
-
-void M5ModuleAudio::setHPMic(bool enable)
-{
-    if (_fw_version < FIRMWARE_VERSION_V11) {
-        // v1.0 firmware has no relay; the shared MIC/LINE switch is the only control.
-        setMICStatus(enable ? AUDIO_MIC_OPEN : AUDIO_MIC_CLOSE);
-        return;
-    }
-
-    if (enable) {
-        // Keep the previous LINE/MIC state and close it before the relay
-        // closes, so LINE/MIC and the headset microphone are never both on.
-        if (getHPMICStatus() != AUDIO_HP_MIC_ON) {
-            _line_mic_status = getMICStatus();
-        }
-        setMICStatus(AUDIO_MIC_CLOSE);
-        setHPMICStatus(AUDIO_HP_MIC_ON);
-    } else {
-        setHPMICStatus(AUDIO_HP_MIC_OFF);
-        setMICStatus(_line_mic_status);
-    }
-}
-
-void M5ModuleAudio::setRGBBrightness(uint8_t brightness)
-{
-    if (brightness > 100) brightness = 100;
-    uint8_t reg = RGB_LED_BRIGHTNESS;
-    writeBytes(_addr, reg, (uint8_t *)&brightness, 1);
-}
-
-void M5ModuleAudio::setRGBLED(uint8_t num, uint32_t color)
-{
-    if (num > 2) num = 2;
-    color       = ((color & 0xFF) << 16) | (color & 0xFF00) | ((color >> 16) & 0xFF);
-    uint8_t reg = RGB_LED + num * 3;
-    writeBytes(_addr, reg, (uint8_t *)&color, 3);
-}
-
-uint8_t M5ModuleAudio::setI2CAddress(uint8_t newAddr)
-{
-    if (newAddr < I2C_ADDR_MIN || newAddr > I2C_ADDR_MAX || newAddr == ES8388_ADDR) {
-        ESP_LOGI(TAG, "Invalid I2C address 0x%02X (range 0x08-0x77, 0x10 is reserved by ES8388)", newAddr);
-        return _addr;
-    }
-    if (newAddr == _addr) {
-        return _addr;
-    }
-
-    delay(2);
-    uint8_t reg = I2C_ADDRESS;
-    writeBytes(_addr, reg, (uint8_t *)&newAddr, 1);
-    _addr = newAddr;
-    delay(200);
-    return _addr;
-}
-
-void M5ModuleAudio::setFlashWriteBack()
-{
-    uint8_t data = 1;
-    uint8_t reg  = FLASH_WRITE;
-    writeBytes(_addr, reg, (uint8_t *)&data, 1);
-    delay(20);
-}
-
-audio_mic_t M5ModuleAudio::getMICStatus()
-{
-    uint8_t data;
-    uint8_t reg = MICROPHONE_STATUS;
-    readBytes(_addr, reg, (uint8_t *)&data, 1);
-    return (audio_mic_t)data;
-}
-
-audio_hpmode_t M5ModuleAudio::getHPMode()
-{
-    uint8_t data;
-    uint8_t reg = HEADPHONE_MODE;
-    readBytes(_addr, reg, (uint8_t *)&data, 1);
-    return (audio_hpmode_t)data;
-}
-
-uint8_t M5ModuleAudio::getHPInsertStatus()
-{
-    uint8_t data;
-    uint8_t reg = HEADPHONE_INSERT_STATUS;
-    readBytes(_addr, reg, (uint8_t *)&data, 1);
-    return data;
-}
-
-audio_hp_mic_t M5ModuleAudio::getHPMICStatus()
-{
-    uint8_t data;
-    uint8_t reg = HEADPHONE_MIC_STATUS;
-    readBytes(_addr, reg, (uint8_t *)&data, 1);
-    return (audio_hp_mic_t)data;
-}
-
-bool M5ModuleAudio::getHPMic()
-{
-    if (_fw_version < FIRMWARE_VERSION_V11) {
-        return getMICStatus() == AUDIO_MIC_OPEN;
-    }
-    return getHPMICStatus() == AUDIO_HP_MIC_ON;
-}
-
-uint8_t M5ModuleAudio::getRGBBrightness()
-{
-    uint8_t data;
-    uint8_t reg = RGB_LED_BRIGHTNESS;
-    readBytes(_addr, reg, (uint8_t *)&data, 1);
-    return data;
-}
-
-uint32_t M5ModuleAudio::getRGBLED(uint8_t num)
-{
-    uint8_t rgb[3] = {0};
-    uint8_t reg    = RGB_LED + num * 3;
-    readBytes(_addr, reg, rgb, 3);
-    return (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
-}
-
-uint8_t M5ModuleAudio::getFirmwareVersion()
-{
-    uint8_t version;
-    uint8_t reg = FIRMWARE_VERSION;
-    readBytes(_addr, reg, (uint8_t *)&version, 1);
-    return version;
-}
-
-uint8_t M5ModuleAudio::getI2CAddress()
-{
-    uint8_t I2CAddress;
-    uint8_t reg = I2C_ADDRESS;
-    readBytes(_addr, reg, (uint8_t *)&I2CAddress, 1);
-    return I2CAddress;
-}
-
-void M5ModuleAudio::expander_init()
-{
-    _fw_version = getFirmwareVersion();
-
-    // Cache the saved LINE/MIC state so setHPMic(false) can restore it.
-    _line_mic_status = (getMICStatus() == AUDIO_MIC_CLOSE) ? AUDIO_MIC_CLOSE : AUDIO_MIC_OPEN;
-
-    if (_fw_version >= FIRMWARE_VERSION_V11) {
-        // v1.1 firmware adds the headset microphone relay on 0x11. Match its
-        // power-on default: relay off, LINE/MIC path selected.
-        setHPMICStatus(AUDIO_HP_MIC_OFF);
-        ESP_LOGI(TAG, "Module-Audio firmware 0x%02X, headset MIC path disabled", _fw_version);
-    } else {
-        ESP_LOGI(TAG, "Module-Audio firmware 0x%02X", _fw_version);
-    }
+    return addr == ES8388_ADDR;
 }
 
 bool M5ModuleAudio::es8388_codec_init()
@@ -334,7 +98,7 @@ bool M5ModuleAudio::es8388_codec_init()
         es8388 = nullptr;
     }
 
-    es8388 = new ES8388(_wire, _sda, _scl);
+    es8388 = new ES8388(_i2c, _i2c_speed);
     if (!es8388->init()) {
         ESP_LOGI(TAG, "Failed to initialize ES8388 codec");
         return false;
@@ -756,56 +520,4 @@ bool M5ModuleAudio::play(const uint8_t *buffer, int size)
     }
 #endif
     return true;
-}
-
-void M5ModuleAudio::writeBytes(uint8_t addr, uint8_t reg, uint8_t *buffer, uint8_t length)
-{
-    _wire->beginTransmission(addr);
-    _wire->write(reg);
-    for (int i = 0; i < length; i++) {
-        _wire->write(*(buffer + i));
-    }
-    _wire->endTransmission();
-#if AUDIO_I2C_DEBUG
-    Serial.print("Write bytes: [");
-    Serial.print(addr);
-    Serial.print(",");
-    Serial.print(reg);
-    Serial.print(",");
-    for (int i = 0; i < length; i++) {
-        Serial.print(buffer[i]);
-        if (i < length - 1) {
-            Serial.print(",");
-        }
-    }
-    Serial.println("]");
-#else
-#endif
-}
-
-void M5ModuleAudio::readBytes(uint8_t addr, uint8_t reg, uint8_t *buffer, uint8_t length)
-{
-    uint8_t index = 0;
-    _wire->beginTransmission(addr);
-    _wire->write(reg);
-    _wire->endTransmission(false);
-    _wire->requestFrom(addr, length);
-    for (int i = 0; i < length; i++) {
-        buffer[index++] = _wire->read();
-    }
-#if AUDIO_I2C_DEBUG
-    Serial.print("Read bytes: [");
-    Serial.print(addr);
-    Serial.print(",");
-    Serial.print(reg);
-    Serial.print(",");
-    for (int i = 0; i < length; i++) {
-        Serial.print(buffer[i]);
-        if (i < length - 1) {
-            Serial.print(",");
-        }
-    }
-    Serial.println("]");
-#else
-#endif
 }

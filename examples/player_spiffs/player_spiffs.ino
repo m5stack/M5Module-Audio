@@ -3,32 +3,49 @@
  *
  * SPDX-License-Identifier: MIT
  *
- * @Hardwares: M5Core/M5Core2/M5CoreS3 + Module Audio
+ * @Hardwares: M5Core/M5Core2/M5CoreS3 + Module Audio / Module Audio v1.1 / Module Hi-Fi
  * @Dependent Library:
  * M5Unified: https://github.com/m5stack/M5Unified
  * Module Audio: https://github.com/m5stack/M5Module-Audio
  *
- * @Note: On CoreS3, set MODULE_AUDIO_S1_POSITION to match the physical S1
- *        switch (AUDIO_S1_A or AUDIO_S1_B).
+ * @Note: Auto-detects Module-Audio (v1.0/v1.1) and Module-HiFi on the M-BUS
+ *        I2C bus. Module-HiFi requires 5V on the M-BUS header.
  */
 
 #include "M5Unified.h"
-#include "M5Module_Audio.h"
+#include "M5Module_AudioSeries.h"
 #include <SPIFFS.h>
 
-// S1 defaults to position A on every host. Build with -DMODULE_AUDIO_S1_B to
-// select position B without editing this file.
+// Uncomment to match the physical switches on your module.
+// #define USE_S1_POSITION_B
+// #define USE_HIFI_I2C_EXT
 
-// #define MODULE_AUDIO_S1_B
-#ifndef MODULE_AUDIO_S1_POSITION
-#ifdef MODULE_AUDIO_S1_B
-#define MODULE_AUDIO_S1_POSITION AUDIO_S1_B
+#ifdef USE_S1_POSITION_B
+constexpr audio_s1_position_t kS1Position = AUDIO_S1_B;  // Module-Audio S1 / Module-HiFi SW1
 #else
-#define MODULE_AUDIO_S1_POSITION AUDIO_S1_A
-#endif
+constexpr audio_s1_position_t kS1Position = AUDIO_S1_A;
 #endif
 
-M5ModuleAudio device;
+#ifdef USE_HIFI_I2C_EXT
+constexpr audio_i2c_bus_t kHiFiI2cBus = AUDIO_I2C_EXT;  // Module-HiFi SW2
+#else
+constexpr audio_i2c_bus_t kHiFiI2cBus = AUDIO_I2C_SYS;
+#endif
+
+M5ModuleAudioSeries device;
+
+static void showStatus(const char* line1, const char* line2, uint16_t color)
+{
+    M5.Display.fillScreen(TFT_BLACK);
+    M5.Display.setTextColor(TFT_WHITE);
+    M5.Display.setTextSize(2);
+    M5.Display.setCursor(10, 10);
+    M5.Display.println("SPIFFS Player");
+    M5.Display.setTextColor(color);
+    M5.Display.println(line1);
+    M5.Display.setTextColor(TFT_LIGHTGREY);
+    M5.Display.println(line2);
+}
 
 void setup()
 {
@@ -37,35 +54,67 @@ void setup()
     cfg.serial_baudrate = 115200;
     M5.begin(cfg);
 
-    if (!device.begin(Wire, MODULE_AUDIO_S1_POSITION)) {
+    Serial.println();
+    Serial.println("[BOOT] M5Module-Audio SPIFFS player starting ...");
+    M5.Display.fillScreen(TFT_BLACK);
+
+    if (!device.begin(kS1Position, kHiFiI2cBus)) {
+        showStatus("Module not found", "Module-Audio / Module-HiFi not found", TFT_RED);
         while (1) {
-            Serial.println("Module Audio not found");
+            Serial.println("Module-Audio / Module-HiFi not found");
             delay(1000);
         }
     }
+
+    uint8_t fw = device.getFirmwareVersion();
+    if (device.isAudio()) {
+        Serial.printf("Detected Module-Audio, firmware: 0x%02X%s\n", fw,
+                      fw < FIRMWARE_VERSION_V11 ? " (v1.0)" : " (v1.1)");
+    } else {
+        Serial.printf("Detected Module-HiFi, expander firmware: 0x%02X\n", fw);
+    }
+
     device.setHPMode(AUDIO_HPMODE_NATIONAL);
     device.setMICStatus(AUDIO_MIC_OPEN);
     device.setRGBBrightness(100);
-    Serial.printf("getHPMode:%d\n", device.getHPMode());
-    Serial.printf("getMICStatus:%d\n", device.getMICStatus());
     for (int i = 0; i <= 2; i++) {
         device.setRGBLED(i, 0xFFFFFF);
     }
-    Serial.println("Read Reg ES8388 :");
     device.setMicAdcVolume(100);
     device.setSpeakerVolume(80);
-    device.setSpeakerOutput(DAC_OUTPUT_OUT1);
-    device.setBitsSample(ES_MODULE_ADC, BIT_LENGTH_16BITS);
-    device.setSampleRate(SAMPLE_RATE_44K);
-    uint8_t *reg = device.readAllReg();
-    if (reg != nullptr) {
-        for (uint8_t i = 0; i < 53; i++) {
-            Serial.printf("Reg-%02d = 0x%02x\r\n", i, reg[i]);
+
+    if (device.isAudio()) {
+        auto& audio = device.audio();
+        Serial.printf("getHPMode:%d\n", audio.getHPMode());
+        Serial.printf("getMICStatus:%d\n", audio.getMICStatus());
+        Serial.println("Read Reg ES8388 :");
+        audio.setSpeakerOutput(DAC_OUTPUT_OUT1);
+        audio.setBitsSample(ES_MODULE_ADC, BIT_LENGTH_16BITS);
+        audio.setSampleRate(SAMPLE_RATE_44K);
+        uint8_t* reg = audio.readAllReg();
+        if (reg != nullptr) {
+            for (uint8_t i = 0; i < 53; i++) {
+                Serial.printf("Reg-%02d = 0x%02x\r\n", i, reg[i]);
+            }
         }
+    } else {
+        auto& hifi = device.hifi();
+        Serial.printf("getHPMode:%d\n", hifi.getHPMode());
+        Serial.printf("getMICStatus:%d\n", hifi.getMICStatus());
+        hifi.setSampleRate(HIFI_SAMPLE_RATE_44K);
     }
+
     if (!SPIFFS.begin(true)) {
         Serial.println("Failed to mount SPIFFS");
+        showStatus("SPIFFS mount failed", "Check the SPIFFS image", TFT_RED);
+        return;
     }
+
+    Serial.println("[OK] Playing /hello.wav (SPIFFS -> Headphone 44kHz/16bit)");
+    showStatus("Playing /hello.wav",
+               device.isAudio() ? "Module-Audio: SPIFFS -> Headphone 44kHz/16bit"
+                                : "Module-HiFi: SPIFFS -> Headphone 44kHz/16bit",
+               TFT_GREEN);
 }
 
 void loop()

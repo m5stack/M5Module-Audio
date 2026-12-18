@@ -8,7 +8,7 @@
 #define __ES8388_HPP
 
 #include <Arduino.h>
-#include <Wire.h>
+#include "M5Unified.h"
 
 // #define ES8388_DEBUG Serial  // This macro definition can be annotated without sending and receiving data prints
 //         Define the serial port you want to use, e.g., Serial1 or Serial2
@@ -385,12 +385,10 @@ class ES8388 {
 public:
     /**
      * @brief Constructs ES8388 codec controller object
-     * @param wire I2C bus pointer (default Wire)
-     * @param sda SDA pin number (default -1)
-     * @param scl SCL pin number (default -1)
+     * @param i2c M5Unified I2C bus pointer (for example &M5.In_I2C)
      * @param speed I2C clock speed in Hz (default 400kHz)
      */
-    ES8388(TwoWire* wire, uint8_t sda = -1, uint8_t scl = -1, uint32_t speed = 400000L);
+    ES8388(m5::I2C_Class* i2c, uint32_t speed = 400000);
 
     /**
      * @brief Reads all codec registers into a buffer
@@ -486,9 +484,7 @@ public:
     uint8_t getMicGain();
 
 private:
-    TwoWire* _wire;
-    uint8_t _scl;
-    uint8_t _sda;
+    m5::I2C_Class* _i2c;
     uint32_t _speed;
 
     /**
