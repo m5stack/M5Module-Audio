@@ -6,55 +6,18 @@
 
 #include "es8388.hpp"
 
-ES8388::ES8388(TwoWire* wire, uint8_t sda, uint8_t scl, uint32_t speed)
+ES8388::ES8388(m5::I2C_Class* i2c, uint32_t speed) : _i2c(i2c), _speed(speed)
 {
-    _wire  = wire;
-    _sda   = sda;
-    _scl   = scl;
-    _speed = speed;
-    _wire->begin(_sda, _scl, _speed);
 }
 
 bool ES8388::writeBytes(uint8_t reg, uint8_t data)
 {
-    _wire->beginTransmission(ES8388_ADDR);
-    _wire->write(reg);
-    _wire->write(data);
-    return _wire->endTransmission() == 0;
-#if ES8388_DEBUG
-    Serial.print("Write bytes: [");
-    Serial.print(ES8388_ADDR);
-    Serial.print(",");
-    Serial.print(reg);
-    Serial.print(",");
-    Serial.print(data);
-    Serial.print(",");
-#else
-#endif
+    return _i2c->writeRegister(ES8388_ADDR, reg, &data, 1, _speed);
 }
 
 bool ES8388::readBytes(uint8_t reg, uint8_t& data)
 {
-    bool ret = false;
-    _wire->beginTransmission(ES8388_ADDR);
-    _wire->write(reg);
-    _wire->endTransmission(false);
-    _wire->requestFrom((uint16_t)ES8388_ADDR, (uint8_t)1);
-    if (_wire->available() >= 1) {
-        data = _wire->read();
-        ret  = true;
-    }
-    return ret;
-#if AUDIO_I2C_DEBUG
-    Serial.print("Read bytes: [");
-    Serial.print(ES8388_ADDR);
-    Serial.print(",");
-    Serial.print(reg);
-    Serial.print(",");
-    Serial.print(data);
-    Serial.print(",");
-#else
-#endif
+    return _i2c->readRegister(ES8388_ADDR, reg, &data, 1, _speed);
 }
 
 uint8_t* ES8388::readAllReg()
@@ -286,8 +249,8 @@ bool ES8388::setSampleRate(es_sample_rate_t rate)
     }
 
     bool res = true;
-    res &= writeBytes(ES8388_MASTERMODE, 0x00);  // slave mode
-    res &= writeBytes(ES8388_ADCCONTROL5, 0x02); // MCLK/LRCK = 256
-    res &= writeBytes(ES8388_DACCONTROL2, 0x02); // MCLK/LRCK = 256
+    res &= writeBytes(ES8388_MASTERMODE, 0x00);   // slave mode
+    res &= writeBytes(ES8388_ADCCONTROL5, 0x02);  // MCLK/LRCK = 256
+    res &= writeBytes(ES8388_DACCONTROL2, 0x02);  // MCLK/LRCK = 256
     return res;
 }

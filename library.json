@@ -1,7 +1,7 @@
 {
     "name": "Module-Audio",
-    "description": "Library for M5Stack Module-Audio",
-    "keywords": "M5UnitRoller",
+    "description": "Unified library for the M5Stack Module-Audio series (Module-Audio and Module-HiFi)",
+    "keywords": "M5Stack, Module-Audio, Module-HiFi, ES8388, ES8390, ES8156, I2S",
     "authors": {
         "name": "M5Stack",
         "url": "http://www.m5stack.com"
@@ -10,7 +10,7 @@
         "type": "git",
         "url": "https://github.com/m5stack/Module-Audio.git"
     },
-    "version": "0.0.1",
+    "version": "0.1.0",
     "frameworks": [
         "arduino"
     ],
